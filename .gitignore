@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+
+# Build artifacts / generated at runtime (rebuild with tools/build_native.sh)
+bin/ime_client
+data/librime_shim.so
+
+# Optional local librime runtime bundle (architecture-specific)
+data/lib/
+
+# Intermediate SQLite dictionary (rebuild with tools/build_dict.py)
+data/dict.db
+
+*.tmp
+.DS_Store

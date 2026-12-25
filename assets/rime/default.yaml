@@ -1,0 +1,7 @@
+config_version: "0.1"
+
+schema_list:
+  - schema: tmux_pinyin
+
+menu:
+  page_size: 9
