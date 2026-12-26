@@ -88,6 +88,7 @@ run-shell "$HOME/.config/tmux-pinyin-bar/ime.tmux"
 - **空闲时**：中文态拼音行只显示浅底深字的小标签 `中`，英文态只显示 `En`，候选行留空。
 - **字色**：柔和灰蓝底（`colour239`）、暖黄拼音（`colour220`）、浅灰候选（`colour252`），整行用背景色铺满，不继承 tmux 状态栏默认绿色。
 - **高光**：默认第 1 个候选即高光，柔青底（`colour66`）＋白色粗体（`colour255`），用方向键移动；候选最多显示 9 个，与数字键 1–9 一一对应。
+- **分屏与切换窗格**：中文态对整个 tmux 客户端生效，输入总是写进**当前聚焦的窗格**（光标在哪个分屏就落到哪个分屏）。分屏时输入法的两行仍然横跨整个屏幕底部，不缩进单个窗格，也不会遮挡任何窗格内容。切换窗格（`Ctrl+B` 方向键、`Ctrl+B o`、切窗口或鼠标点击）时，未上屏的拼音和候选会立即清空，新窗格从空白状态开始，避免把半截拼音误提交到另一个终端；中文态本身保持开启。
 - **窗口标签太多时**：候选独占倒数第 2 行，窗口标签独占最底行，两者互不挤占。
 - **窄屏**：按终端实际宽度自动计算能放下的候选数，宁可少显示也不显示半截汉字；更多候选用 `=`/`-` 或方向键查看。终端尺寸变化时自动重绘（`client-resized` 钩子）。
 - **改配色**：编辑 `bin/ime_ui.py` 顶部的 `BAR_BG`、`TAG_BG`、`PREEDIT_FG`、`HL_BG`、`HL_FG` 等常量后重新加载 `ime.tmux`。
@@ -151,6 +152,11 @@ tmux set-option -g 'status-format[0]' "$(tmux show-options -gv @ime_saved_sf0)"
 tmux set-option -g 'status-format[1]' "$(tmux show-options -gv @ime_saved_sf1)"
 tmux set-option -g 'status-format[2]' ""
 tmux set-hook -u -g client-resized
+for h in after-select-pane after-select-window after-split-window after-new-window after-kill-pane after-break-pane after-join-pane after-swap-pane after-switch-client; do
+    tmux show-hooks -g "$h" 2>/dev/null | grep -F 'focus #{pane_id}' | while read -r ln; do
+        tmux set-hook -gu "${ln%% *}" 2>/dev/null
+    done
+done
 tmux unbind-key -T prefix e
 tmux set-option key-table root
 ```

@@ -48,21 +48,33 @@ tmux set-hook -g client-resized "run-shell \"'$KEY' '$SOCK' '$SERVER' refresh\""
 tmux unbind-key -T prefix I 2>/dev/null || true
 tmux bind-key -T prefix e "run-shell \"'$KEY' '$SOCK' '$SERVER' toggle #{pane_id}\""
 
+# Focus changes clear any uncommitted composition immediately (the key
+# bindings below also carry #{pane_id}, so the next key is always routed
+# correctly even if a hook did not fire).  Appending via -a leaves any
+# user-defined hooks for the same events intact.
+for h in after-select-pane after-select-window after-split-window after-new-window \
+         after-kill-pane after-break-pane after-join-pane after-swap-pane \
+         after-switch-client; do
+    if ! tmux show-hooks -g "$h" 2>/dev/null | grep -F 'focus #{pane_id}' >/dev/null; then
+        tmux set-hook -ag "$h" "run-shell -b \"'$KEY' '$SOCK' '$SERVER' focus #{pane_id}\""
+    fi
+done
+
 for c in a b c d e f g h i j k l m n o p q r s t u v w x y z; do
-    tmux bind-key -T ime "$c" "run-shell \"'$KEY' '$SOCK' '$SERVER' key $c\""
+    tmux bind-key -T ime "$c" "run-shell \"'$KEY' '$SOCK' '$SERVER' key $c #{pane_id}\""
 done
 for c in A B C D E F G H I J K L M N O P Q R S T U V W X Y Z; do
-    tmux bind-key -T ime "$c" "run-shell \"'$KEY' '$SOCK' '$SERVER' key $c\""
+    tmux bind-key -T ime "$c" "run-shell \"'$KEY' '$SOCK' '$SERVER' key $c #{pane_id}\""
 done
 for n in 1 2 3 4 5 6 7 8 9; do
-    tmux bind-key -T ime "$n" "run-shell \"'$KEY' '$SOCK' '$SERVER' select $n\""
+    tmux bind-key -T ime "$n" "run-shell \"'$KEY' '$SOCK' '$SERVER' select $n #{pane_id}\""
 done
-tmux bind-key -T ime "'"     "run-shell \"'$KEY' '$SOCK' '$SERVER' sep\""
-tmux bind-key -T ime Space   "run-shell \"'$KEY' '$SOCK' '$SERVER' commit Space\""
-tmux bind-key -T ime Enter   "run-shell \"'$KEY' '$SOCK' '$SERVER' commit Enter\""
-tmux bind-key -T ime BSpace  "run-shell \"'$KEY' '$SOCK' '$SERVER' backspace\""
-tmux bind-key -T ime Left    "run-shell \"'$KEY' '$SOCK' '$SERVER' hl -1 Left\""
-tmux bind-key -T ime Right   "run-shell \"'$KEY' '$SOCK' '$SERVER' hl 1 Right\""
-tmux bind-key -T ime '='     "run-shell \"'$KEY' '$SOCK' '$SERVER' page 1 =\""
-tmux bind-key -T ime '-'     "run-shell \"'$KEY' '$SOCK' '$SERVER' page -1 -\""
-tmux bind-key -T ime Escape  "run-shell \"'$KEY' '$SOCK' '$SERVER' cancel\""
+tmux bind-key -T ime "'"     "run-shell \"'$KEY' '$SOCK' '$SERVER' sep #{pane_id}\""
+tmux bind-key -T ime Space   "run-shell \"'$KEY' '$SOCK' '$SERVER' commit Space #{pane_id}\""
+tmux bind-key -T ime Enter   "run-shell \"'$KEY' '$SOCK' '$SERVER' commit Enter #{pane_id}\""
+tmux bind-key -T ime BSpace  "run-shell \"'$KEY' '$SOCK' '$SERVER' backspace #{pane_id}\""
+tmux bind-key -T ime Left    "run-shell \"'$KEY' '$SOCK' '$SERVER' hl -1 Left #{pane_id}\""
+tmux bind-key -T ime Right   "run-shell \"'$KEY' '$SOCK' '$SERVER' hl 1 Right #{pane_id}\""
+tmux bind-key -T ime '='     "run-shell \"'$KEY' '$SOCK' '$SERVER' page 1 = #{pane_id}\""
+tmux bind-key -T ime '-'     "run-shell \"'$KEY' '$SOCK' '$SERVER' page -1 - #{pane_id}\""
+tmux bind-key -T ime Escape  "run-shell \"'$KEY' '$SOCK' '$SERVER' cancel #{pane_id}\""

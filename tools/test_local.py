@@ -334,6 +334,76 @@ def main():
         ok &= check(os.path.isdir(os.path.join(rime_user, "tmux_pinyin.userdb")),
                     "Rime userdb created for user learning")
 
+        # Split panes: input follows the focused pane and switching clears
+        # uncommitted pinyin; the bar stays on the global bottom lines.
+        left_id = tmux("display-message", "-p", "-t", SESSION + ":0.0", "#{pane_id}")
+        right_id = tmux("split-window", "-h", "-P", "-F", "#{pane_id}",
+                        "-t", SESSION + ":0.0", "sh")
+        time.sleep(0.5)
+        tmux("select-pane", "-t", left_id)
+        time.sleep(0.5)
+        for pid in (left_id, right_id):
+            tmux("send-keys", "-t", pid, "-l", "clear")
+            tmux("send-keys", "-t", pid, "Enter")
+        time.sleep(0.5)
+        ok &= check(opt("ime_pane") == left_id, "selecting the left pane retargets IME")
+        send("nihao")
+        time.sleep(0.7)
+        ok &= check(opt("ime_pinyin") == "nihao", "pinyin typed in left pane before split switch")
+        os.write(master, "\x02\x1b[C".encode())  # Ctrl+B then Right -> select right pane
+        time.sleep(0.7)
+        active_right = any(ln.startswith(right_id + ":1")
+                           for ln in tmux("list-panes", "-t", SESSION + ":0",
+                                          "-F", "#{pane_id}:#{pane_active}").splitlines())
+        ok &= check(active_right, "Ctrl+B Right focuses the right pane while in ime key-table")
+        ok &= check(opt("ime_pinyin") == "" and plain(bar()).strip() == "",
+                    "switching panes clears uncommitted pinyin and candidates")
+        left_before = tmux("capture-pane", "-p", "-t", left_id)
+        right_before = tmux("capture-pane", "-p", "-t", right_id)
+        send("1")
+        time.sleep(0.5)
+        right_text = tmux("capture-pane", "-p", "-t", right_id)
+        left_text = tmux("capture-pane", "-p", "-t", left_id)
+        ok &= check("1" in right_text and right_text != right_before and left_text == left_before,
+                    "literal 1 after switch lands in the focused (right) pane")
+        send("shijie")
+        time.sleep(0.7)
+        ok &= check("世界" in plain(bar()), "candidates still work in the right pane")
+        left_before = left_text
+        send(" ")
+        time.sleep(0.6)
+        right_text = tmux("capture-pane", "-p", "-t", right_id)
+        left_text = tmux("capture-pane", "-p", "-t", left_id)
+        ok &= check("世界" in right_text and left_text == left_before,
+                    "committed 世界 lands in the focused (right) pane")
+        left_before = left_text
+        send(" ")
+        time.sleep(0.3)
+        send("7")
+        time.sleep(0.5)
+        right_text = tmux("capture-pane", "-p", "-t", right_id)
+        left_text = tmux("capture-pane", "-p", "-t", left_id)
+        ok &= check(re.search(r"世界\s+7", right_text) is not None and left_text == left_before,
+                    "empty-buffer Space and digit pass through to the focused pane")
+        tmux("select-pane", "-t", left_id)
+        time.sleep(0.5)
+        ok &= check(opt("ime_pane") == left_id, "select-pane back retargets IME")
+        left_before = tmux("capture-pane", "-p", "-t", left_id)
+        right_before = tmux("capture-pane", "-p", "-t", right_id)
+        send("nihao")
+        time.sleep(0.7)
+        send("1")
+        time.sleep(0.5)
+        left_text = tmux("capture-pane", "-p", "-t", left_id)
+        right_text = tmux("capture-pane", "-p", "-t", right_id)
+        ok &= check("你好" in left_text and left_text != left_before and right_text == right_before,
+                    "select-pane back: 你好 lands in the left pane again")
+        tmux("kill-pane", "-t", right_id)
+        time.sleep(0.5)
+        send("\x1b")
+        time.sleep(0.4)
+        reset_pane()
+
         # Narrow terminal: both input lines converge without broken wide chars
         send("\x1b")
         time.sleep(0.4)

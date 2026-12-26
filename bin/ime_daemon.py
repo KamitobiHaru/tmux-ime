@@ -173,6 +173,26 @@ class Daemon:
         self.hl = 0
         self.page = 0
 
+    def sync_focus(self, *args):
+        """Retarget to the focused pane passed by the key binding (a %N arg).
+
+        Returns (pane_changed, composition_cleared).  Leaving the pane that
+        held an uncommitted composition clears it, so half-typed pinyin can
+        never be committed into the newly focused pane.
+        """
+        cand = ""
+        for arg in reversed(args):
+            if arg.startswith("%"):
+                cand = arg
+                break
+        if not cand or cand == self.pane:
+            return False, False
+        had_comp = bool(self.raw or self.display or self.candidates)
+        if self.active:
+            self.clear_composition()
+        self.pane = cand
+        return True, had_comp
+
     def pane_gone(self):
         if not self.active:
             return
@@ -275,12 +295,23 @@ class Daemon:
         self.width = self.query_width()
         self.render()
 
+    def cmd_focus(self, args):
+        if not self.active:
+            return
+        pane = args[0] if args else ""
+        if not pane.startswith("%"):
+            pane = self.tmux("display-message", "-p", "#{pane_id}")
+        changed, _cleared = self.sync_focus(pane)
+        if changed:
+            self.render()
+
     def cmd_key(self, args):
         if not self.active or not args:
             return
         c = args[0]
         if not (c.isalpha() and len(c) == 1):
             return
+        self.sync_focus(*args[1:])
         if len(self.raw) >= MAX_RAW:
             return
         self.rime.process_key(ord(c.lower()), 0)
@@ -290,6 +321,7 @@ class Daemon:
     def cmd_sep(self, args):
         if not self.active:
             return
+        self.sync_focus(*args)
         if self.display or self.rime.input():
             if len(self.raw) < MAX_RAW and not self.raw.endswith("'"):
                 self.rime.process_key(ord("'"), 0)
@@ -301,6 +333,7 @@ class Daemon:
     def cmd_backspace(self, args):
         if not self.active:
             return
+        self.sync_focus(*args)
         if self.display or self.rime.input():
             self.rime.process_key(KEY_BACKSPACE, 0)
             self.after_key()
@@ -311,6 +344,7 @@ class Daemon:
     def cmd_select(self, args):
         if not self.active or not args:
             return
+        self.sync_focus(*args)
         if not self.display:
             self.passthrough(args[0], literal=True)
             return
@@ -329,6 +363,7 @@ class Daemon:
         if not self.active:
             return
         arg = args[0] if args else ""
+        self.sync_focus(*args[1:])
         if self.display or self.rime.input():
             if arg == "Enter":
                 if any(not c.isascii() for c in self.display):
@@ -357,6 +392,7 @@ class Daemon:
     def cmd_hl(self, args):
         if not self.active:
             return
+        self.sync_focus(*args)
         if self.display and self.candidates:
             try:
                 delta = int(args[0])
@@ -370,6 +406,7 @@ class Daemon:
     def cmd_page(self, args):
         if not self.active:
             return
+        self.sync_focus(*args)
         if self.display and self.candidates:
             try:
                 delta = int(args[0])
@@ -382,9 +419,10 @@ class Daemon:
         elif len(args) > 1:
             self.passthrough(args[1], literal=True)
 
-    def cmd_cancel(self):
+    def cmd_cancel(self, args=None):
         if not self.active:
             return
+        self.sync_focus(*(args or []))
         self.clear_composition()
         self.render()
 
@@ -399,6 +437,8 @@ class Daemon:
             self.cmd_toggle(args)
         elif cmd == "refresh":
             self.cmd_refresh()
+        elif cmd == "focus":
+            self.cmd_focus(args)
         elif cmd == "key":
             self.cmd_key(args)
         elif cmd == "sep":
@@ -414,7 +454,7 @@ class Daemon:
         elif cmd == "page":
             self.cmd_page(args)
         elif cmd == "cancel":
-            self.cmd_cancel()
+            self.cmd_cancel(args)
         elif cmd == "ping":
             pass
         elif cmd == "shutdown":
