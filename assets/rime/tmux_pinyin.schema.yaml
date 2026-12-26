@@ -59,7 +59,8 @@ translator:
   enable_completion: true
   sentence_over_completion: true
   enable_user_dict: true
-  spelling_hints: 0
+  spelling_hints: 64
+  always_show_comments: true
 
 menu:
   page_size: 9

@@ -145,6 +145,34 @@ int shim_get_candidates(char **out, int max) {
     return n;
 }
 
+int shim_get_candidates_ex(char **out, int max) {
+    if (!g_initialized || !out || max <= 0) {
+        return 0;
+    }
+    RimeCandidateListIterator it;
+    memset(&it, 0, sizeof(it));
+    if (!g_api->candidate_list_begin(g_session, &it)) {
+        return 0;
+    }
+    int n = 0;
+    while (n < max && g_api->candidate_list_next(&it)) {
+        if (!it.candidate.text) {
+            continue;
+        }
+        const char *text = it.candidate.text;
+        const char *comment = it.candidate.comment ? it.candidate.comment : "";
+        size_t len = strlen(text) + 1 + strlen(comment);
+        char *buf = (char *)malloc(len + 1);
+        if (!buf) {
+            break;
+        }
+        snprintf(buf, len + 1, "%s\t%s", text, comment);
+        out[n++] = buf;
+    }
+    g_api->candidate_list_end(&it);
+    return n;
+}
+
 void shim_free_strings(char **out, int n) {
     if (!out) {
         return;
@@ -227,6 +255,19 @@ int shim_get_context_info(char *preedit, size_t plen, char *preview,
     }
     g_api->free_context(&ctx);
     return 0;
+}
+
+int shim_get_caret_pos(void) {
+    if (!g_initialized || !g_api->get_caret_pos) {
+        return -1;
+    }
+    return (int)g_api->get_caret_pos(g_session);
+}
+
+void shim_set_caret_pos(int pos) {
+    if (g_initialized && g_api->set_caret_pos && pos >= 0) {
+        g_api->set_caret_pos(g_session, (size_t)pos);
+    }
 }
 
 void shim_set_option(const char *name, int value) {

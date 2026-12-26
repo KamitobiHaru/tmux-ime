@@ -112,6 +112,41 @@ def main():
         ok &= check(ok_select and committed == "看一下这个目录",
                     "finishing prefix flow commits 看一下这个目录 (got %r)" % committed)
 
+        # Candidate spelling-hint comments used for syllable spacing.
+        engine.clear()
+        feed(engine, "xian")
+        details = engine.candidates_detailed(20)
+        by_text = {text: comment for text, comment in details}
+        ok &= check(details and details[0] == ("先", "xian"),
+                    "先 carries spelling comment xian (got %r)" % details[:2])
+        ok &= check(by_text.get("西安") == "xi an",
+                    "西安 carries spelling comment xi an (got %r)" % by_text.get("西安"))
+        engine.clear()
+        feed(engine, "nh")
+        by_text = {text: comment for text, comment in engine.candidates_detailed(20)}
+        ok &= check(by_text.get("你好") == "ni hao",
+                    "abbreviation nh candidate 你好 carries ni hao (got %r)" % by_text.get("你好"))
+        engine.clear()
+        feed(engine, "zhonghuarenmingongheguoshimianqidang")
+        details = engine.candidates_detailed(5)
+        ok &= check(bool(details) and
+                    details[0][1] == "zhong hua ren min gong he guo shi mian qi dang",
+                    "long sentence comment covers more than 8 syllables (got %r)" % details[:1])
+
+        # Character-level caret editing exposed through the shim.
+        engine.clear()
+        feed(engine, "nihao")
+        engine.set_caret_pos(2)
+        ok &= check(engine.get_caret_pos() == 2, "set_caret_pos moves caret into pinyin")
+        engine.process_key(ord("x"))
+        ok &= check(engine.input() == "nixhao" and engine.get_caret_pos() == 3,
+                    "typing at mid-pinyin caret inserts there (got %r, caret %d)" %
+                    (engine.input(), engine.get_caret_pos()))
+        engine.process_key(KEY_BACKSPACE)
+        ok &= check(engine.input() == "nihao" and engine.get_caret_pos() == 2,
+                    "backspace at mid-pinyin caret deletes before caret (got %r, caret %d)" %
+                    (engine.input(), engine.get_caret_pos()))
+
         # Per-key kernel latency.
         engine.clear()
         t0 = time.perf_counter()

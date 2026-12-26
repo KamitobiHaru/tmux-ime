@@ -75,7 +75,9 @@ def reset_pane():
 def check(cond, msg):
     if not cond:
         print("FAIL:", msg, "| active=", opt("ime_active"), "py=", opt("ime_pinyin"),
-              "hl=", opt("ime_hl"), "page=", opt("ime_page"), flush=True)
+              "hl=", opt("ime_hl"), "page=", opt("ime_page"),
+              "caret=", opt("ime_caret"), "pre=", repr(plain(preedit()).strip()),
+              flush=True)
         return False
     print("PASS:", msg)
     return True
@@ -103,6 +105,12 @@ def main():
         subprocess.run(["tmux", "-L", SOCK, "kill-server"], stderr=subprocess.DEVNULL)
         shutil.rmtree(rime_user, ignore_errors=True)
         return 1
+
+    # Mouse support is enabled for the Chinese-mode mouse regression below.
+    tmux("set-option", "-g", "mouse", "on")
+    # Pre-existing user root bindings on IME keys must survive a toggle.
+    tmux("bind-key", "-T", "root", "q", 'display-message -d 0 "KEEPQ"')
+    tmux("bind-key", "-T", "root", "[", 'display-message -d 0 "KEEPLBRACK"')
 
     master, slave = pty.openpty()
     env2 = dict(os.environ, TERM="xterm-256color")
@@ -136,7 +144,19 @@ def main():
         send("\x02e")  # Ctrl+B e -> Chinese mode
         time.sleep(0.8)
         ok &= check(opt("ime_active") == "on", "Ctrl+B e enters Chinese mode")
-        ok &= check(tmux("show-options", "-v", "key-table") == "ime", "key-table switched to ime")
+        ok &= check(tmux("show-options", "-v", "key-table") == "root",
+                    "key-table stays root in Chinese mode")
+        ok &= check("key a " in tmux("list-keys", "-T", "root", "a"),
+                    "Chinese mode binds the IME key list in the root table")
+        root_keys = tmux("list-keys", "-T", "root")
+        ok &= check(any(ln.startswith("bind-key -T root !") and "ime_key.sh" in ln
+                        for ln in root_keys.splitlines()),
+                    "Chinese mode binds a punctuation key in the root table")
+        ok &= check(any(ln.startswith("bind-key -T root Up") and "ime_key.sh" in ln
+                        for ln in root_keys.splitlines()),
+                    "Chinese mode binds Up/Down in the root table")
+        ok &= check("MouseDown1Pane" in root_keys,
+                    "root mouse bindings are still present")
         ok &= check(plain(preedit()).strip() == "中" and plain(bar()).strip() == "",
                     "Chinese idle shows only 中 tag and blank candidate line")
         reset_pane()
@@ -147,7 +167,11 @@ def main():
         send("ihao")
         time.sleep(0.8)
         ok &= check(opt("ime_pinyin") == "nihao", "pinyin accumulated: nihao")
-        ok &= check("#[fg=colour220,bold]nihao" in preedit(), "preedit on status-format[0] in warm yellow")
+        ok &= check(opt("ime_caret") == "5", "caret starts at end of pinyin")
+        ok &= check("#[fg=colour220,bold]ni hao" in preedit(),
+                    "preedit shows syllable spacing in warm yellow")
+        ok &= check("bg=colour220" not in preedit(),
+                    "no cursor highlight at end of pinyin")
         ok &= check("#[bg=colour66,fg=colour255,bold] 1.你好 " in bar(),
                     "highlighted candidate 你好 with soft-cyan high-contrast block")
         ok &= check("bg=colour239" in preedit() and "bg=colour239" in bar(),
@@ -195,6 +219,10 @@ def main():
         time.sleep(0.4)
         ok &= check("^[[D" in pane_text() and opt("ime_pinyin") == "",
                     "Left arrow with empty pinyin passes through to pane")
+        send("\x1b[A")  # Up arrow with empty pinyin -> passes through
+        time.sleep(0.4)
+        ok &= check("^[[A" in pane_text() and opt("ime_pinyin") == "",
+                    "Up arrow with empty pinyin passes through to pane")
         send("N")  # Shift+letter stays in pinyin buffer as lowercase, never leaks
         time.sleep(0.4)
         ok &= check(opt("ime_pinyin") == "n", "Shift+letter enters pinyin as lowercase")
@@ -213,6 +241,15 @@ def main():
         time.sleep(0.8)
         ok &= check(opt("ime_active") == "off", "Ctrl+B e returns to English mode")
         ok &= check(tmux("show-options", "-v", "key-table") == "root", "key-table back to root")
+        ok &= check(tmux("list-keys", "-T", "root", "a") == "" and
+                    tmux("list-keys", "-T", "root", "Space") == "",
+                    "IME root bindings removed after returning to English mode")
+        ok &= check("KEEPQ" in tmux("list-keys", "-T", "root", "q"),
+                    "pre-existing root binding restored after Chinese mode")
+        ok &= check("KEEPLBRACK" in tmux("list-keys", "-T", "root", "["),
+                    "pre-existing root punctuation binding restored after Chinese mode")
+        tmux("unbind-key", "-T", "root", "q")
+        tmux("unbind-key", "-T", "root", "[")
 
         reset_pane()
         send("echo ok\r")
@@ -247,8 +284,6 @@ def main():
         send("1")
         time.sleep(0.5)
         ok &= check("西安" in pane_text(), "digit 1 commits 西安 after explicit separator")
-        send("\x1b")
-        time.sleep(0.4)
         reset_pane()
 
         # Enter with pinyin drops Latin letters only (no newline, no command)
@@ -262,18 +297,61 @@ def main():
         ok &= check(after == before, "Enter with pinyin adds no newline or shell output")
         ok &= check(opt("ime_pinyin") == "" and opt("ime_active") == "on",
                     "Enter with pinyin clears buffer but stays in Chinese mode")
-        send("\x1b")
-        time.sleep(0.4)
 
-        # Apostrophe with empty pinyin passes through and can be backspaced away
-        send("'")
+        # Chinese-mode fullwidth punctuation (idle), quote alternation, and
+        # unlisted punctuation passthrough.
+        tmux("send-keys", "-t", SESSION + ":0.0", "C-c")
+        time.sleep(0.3)
+        send("!$^()_\\[];:,<.>?")
+        time.sleep(0.6)
+        ok &= check("！￥……（）——、【】；：，《。》？" in last_line(),
+                    "idle punctuation maps to fullwidth (got %r)" % last_line())
+        tmux("send-keys", "-t", SESSION + ":0.0", "C-c")
+        time.sleep(0.3)
+        send('""')
+        send("''")
         time.sleep(0.5)
-        ok &= check("'" in pane_text(), "apostrophe with empty pinyin passes through")
-        send("\x7f")
-        time.sleep(0.5)
-        ok &= check("'" not in last_line(), "passed-through apostrophe is backspacable (no ghost char)")
+        ok &= check("“”‘’" in last_line(),
+                    "quotes alternate open/close in Chinese mode (got %r)" % last_line())
+        tmux("send-keys", "-t", SESSION + ":0.0", "C-c")
+        time.sleep(0.3)
+        send("/@~")
+        time.sleep(0.4)
+        ok &= check("/@~" in last_line(), "unlisted punctuation still passes through as ASCII")
+        tmux("send-keys", "-t", SESSION + ":0.0", "C-c")
+        time.sleep(0.3)
+
+        # Punctuation while composing commits the text before the punctuation.
+        send("nihao")
+        time.sleep(0.7)
+        send(",")
+        time.sleep(0.6)
+        ok &= check("你好，" in pane_text(), "comma commits highlighted 你好 and appends ，")
+        ok &= check(opt("ime_pinyin") == "" and opt("ime_active") == "on",
+                    "composition clears after composing punctuation")
+        tmux("send-keys", "-t", SESSION + ":0.0", "C-c")
+        time.sleep(0.3)
+
+        # Esc: cancels composition when composing, passes through when idle.
+        reset_pane()
+        before = pane_text()
+        send("nihao")
+        time.sleep(0.7)
         send("\x1b")
         time.sleep(0.4)
+        ok &= check(opt("ime_pinyin") == "" and "^[" not in pane_text(),
+                    "Escape cancels composition without reaching the pane")
+        tmux("send-keys", "-t", SESSION + ":0.0", "-l", "abc")
+        time.sleep(0.2)
+        send("\x1b")
+        time.sleep(0.4)
+        ok &= check("abc^[" in last_line() and opt("ime_pinyin") == "",
+                    "Escape with empty pinyin passes through to the focused pane")
+        tmux("send-keys", "-t", SESSION + ":0.0", "C-c")
+        time.sleep(0.3)
+
+        # Esc idle inside a split uses the focused pane; test is done in the
+        # split section below.
 
         # Many window tabs: bottom window line stays intact, input lines unaffected
         for i in range(1, 18):
@@ -284,23 +362,82 @@ def main():
         ok &= check("#[bg=colour66,fg=colour255,bold] 1.你好 " in bar(), "candidate line unaffected by 18 window tabs")
         ok &= check("window-status-format" in windows_line(), "window tabs still on status-format[2]")
 
-        # Highlight movement and pagination
-        send("\x1b")
+        # Highlight movement (Up/Down), syllable segmentation, and pagination
+        send("\x1b")  # composing nihao -> cancel it (not an idle Esc)
         time.sleep(0.4)
-        send("ni")
+        send("xian")
         time.sleep(0.6)
-        send("\x1b[C")  # Right
-        time.sleep(0.5)
-        ok &= check(opt("ime_hl") == "1", "Right moves highlight to next candidate")
-        send("\x1b[D")  # Left
-        time.sleep(0.5)
-        ok &= check(opt("ime_hl") == "0", "Left moves highlight back")
+        # Userdb learning from earlier commits may reorder candidates, so find
+        # the indices of 西安/先 in the visible candidate list dynamically.
+        bar_plain = plain(bar())
+        m_xi = re.search(r"(\d)\.西安", bar_plain)
+        m_xian = re.search(r"(\d)\.先", bar_plain)
+        xi_idx = int(m_xi.group(1)) - 1 if m_xi else -1
+        xian_idx = int(m_xian.group(1)) - 1 if m_xian else -1
+        ok &= check(xi_idx >= 0 and xian_idx >= 0,
+                    "xian shows both 先 and 西安 in the visible page")
+        for _ in range(xi_idx):
+            send("\x1b[B")  # Down
+            time.sleep(0.18)
+        time.sleep(0.4)
+        ok &= check(opt("ime_hl") == str(xi_idx),
+                    "Down moves highlight to candidate 西安")
+        ok &= check(plain(preedit()).strip() == "中 xi an",
+                    "pinyin segmentation follows highlighted 西安 -> xi an")
+        if xi_idx > 0:
+            send("\x1b[A")  # Up one candidate
+            time.sleep(0.4)
+            ok &= check(opt("ime_hl") == str(xi_idx - 1),
+                        "Up moves highlight back one candidate")
+            send("\x1b[B")  # Down back to 西安
+            time.sleep(0.4)
+        for _ in range(abs(xian_idx - xi_idx)):
+            send("\x1b[B" if xian_idx > xi_idx else "\x1b[A")
+            time.sleep(0.18)
+        time.sleep(0.4)
+        ok &= check(opt("ime_hl") == str(xian_idx) and
+                    plain(preedit()).strip() == "中 xian",
+                    "highlighting 先 shows unsegmented xian")
         send("=")
         time.sleep(0.5)
         ok &= check(int(opt("ime_page") or 0) > 0, "= advances candidate page")
         send("-")
         time.sleep(0.5)
         ok &= check(opt("ime_page") == "0", "- returns to first page")
+        send("\x1b")
+        time.sleep(0.4)
+
+        # Left/Right move a per-character caret through the raw pinyin;
+        # typing/backspace edits at the caret; the letter right of the caret
+        # gets the inverse highlight (no mark at end).
+        send("nihao")
+        time.sleep(0.7)
+        ok &= check(opt("ime_caret") == "5", "caret at end after typing nihao")
+        send("\x1b[D")  # Left -> caret 4, right letter o
+        time.sleep(0.5)
+        ok &= check(opt("ime_caret") == "4", "Left moves caret one character left")
+        ok &= check("#[bg=colour220,fg=colour239,bold]o" in preedit(),
+                    "letter right of caret gets inverse highlight")
+        send("\x1b[D")  # Left -> caret 3, right letter a
+        time.sleep(0.5)
+        ok &= check(opt("ime_caret") == "3" and
+                    "#[bg=colour220,fg=colour239,bold]a" in preedit(),
+                    "second Left highlights right-side a")
+        send("x")  # insert at caret 3 -> nihxao
+        time.sleep(0.6)
+        ok &= check(opt("ime_pinyin") == "nihxao" and opt("ime_caret") == "4",
+                    "typing inserts at pinyin caret (got %r caret %s)" %
+                    (opt("ime_pinyin"), opt("ime_caret")))
+        send("\x7f")  # backspace at caret 4 deletes x -> nihao
+        time.sleep(0.5)
+        ok &= check(opt("ime_pinyin") == "nihao" and opt("ime_caret") == "3",
+                    "backspace deletes before caret in mid-pinyin")
+        send("\x1b[C")  # Right -> caret 4
+        time.sleep(0.4)
+        send("\x1b[C")  # Right -> caret 5 (end, no highlight)
+        time.sleep(0.4)
+        ok &= check(opt("ime_caret") == "5" and "bg=colour220" not in preedit(),
+                    "Right reaches end and clears cursor highlight")
         send("\x1b")
         time.sleep(0.4)
 
@@ -398,6 +535,38 @@ def main():
         right_text = tmux("capture-pane", "-p", "-t", right_id)
         ok &= check("你好" in left_text and left_text != left_before and right_text == right_before,
                     "select-pane back: 你好 lands in the left pane again")
+
+        # Mouse pane switching while in Chinese mode: click the right pane
+        # (client is 80x20 with 3 status lines, so row 5 is pane content).
+        send("nihao")
+        time.sleep(0.7)
+        ok &= check(opt("ime_pinyin") == "nihao", "pinyin before mouse pane click")
+        os.write(master, b"\x1b[<0;60;5M\x1b[<0;60;5m")
+        time.sleep(0.7)
+        active_right = any(ln.startswith(right_id + ":1")
+                           for ln in tmux("list-panes", "-t", SESSION + ":0",
+                                          "-F", "#{pane_id}:#{pane_active}").splitlines())
+        ok &= check(active_right, "mouse click focuses the right pane in Chinese mode")
+        ok &= check(opt("ime_pane") == right_id and opt("ime_pinyin") == "" and
+                    plain(bar()).strip() == "",
+                    "mouse pane switch retargets IME and clears uncommitted pinyin")
+        left_before = tmux("capture-pane", "-p", "-t", left_id)
+        right_before = tmux("capture-pane", "-p", "-t", right_id)
+        send("shijie")
+        time.sleep(0.7)
+        send(" ")
+        time.sleep(0.6)
+        right_text = tmux("capture-pane", "-p", "-t", right_id)
+        left_text = tmux("capture-pane", "-p", "-t", left_id)
+        ok &= check("世界" in right_text and right_text != right_before and left_text == left_before,
+                    "after mouse switch, 世界 commits to the right pane")
+        os.write(master, b"\x1b[<0;10;5M\x1b[<0;10;5m")
+        time.sleep(0.7)
+        active_left = any(ln.startswith(left_id + ":1")
+                          for ln in tmux("list-panes", "-t", SESSION + ":0",
+                                         "-F", "#{pane_id}:#{pane_active}").splitlines())
+        ok &= check(active_left and opt("ime_pane") == left_id,
+                    "mouse click back focuses and retargets the left pane")
         tmux("kill-pane", "-t", right_id)
         time.sleep(0.5)
         send("\x1b")

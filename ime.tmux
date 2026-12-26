@@ -73,8 +73,33 @@ tmux bind-key -T ime "'"     "run-shell \"'$KEY' '$SOCK' '$SERVER' sep #{pane_id
 tmux bind-key -T ime Space   "run-shell \"'$KEY' '$SOCK' '$SERVER' commit Space #{pane_id}\""
 tmux bind-key -T ime Enter   "run-shell \"'$KEY' '$SOCK' '$SERVER' commit Enter #{pane_id}\""
 tmux bind-key -T ime BSpace  "run-shell \"'$KEY' '$SOCK' '$SERVER' backspace #{pane_id}\""
-tmux bind-key -T ime Left    "run-shell \"'$KEY' '$SOCK' '$SERVER' hl -1 Left #{pane_id}\""
-tmux bind-key -T ime Right   "run-shell \"'$KEY' '$SOCK' '$SERVER' hl 1 Right #{pane_id}\""
+tmux bind-key -T ime Left    "run-shell \"'$KEY' '$SOCK' '$SERVER' caret -1 Left #{pane_id}\""
+tmux bind-key -T ime Right   "run-shell \"'$KEY' '$SOCK' '$SERVER' caret 1 Right #{pane_id}\""
+tmux bind-key -T ime Up      "run-shell \"'$KEY' '$SOCK' '$SERVER' hl -1 Up #{pane_id}\""
+tmux bind-key -T ime Down    "run-shell \"'$KEY' '$SOCK' '$SERVER' hl 1 Down #{pane_id}\""
 tmux bind-key -T ime '='     "run-shell \"'$KEY' '$SOCK' '$SERVER' page 1 = #{pane_id}\""
 tmux bind-key -T ime '-'     "run-shell \"'$KEY' '$SOCK' '$SERVER' page -1 - #{pane_id}\""
 tmux bind-key -T ime Escape  "run-shell \"'$KEY' '$SOCK' '$SERVER' cancel #{pane_id}\""
+
+# Chinese-mode fullwidth punctuation.  The key's code point is passed as a
+# number so shell/tmux quoting never has to touch $, ", ; or \.
+bind_punct() {
+    tmux bind-key -T ime "$1" "run-shell \"'$KEY' '$SOCK' '$SERVER' punct $2 #{pane_id}\""
+}
+bind_punct '!' 33
+bind_punct '$' 36
+bind_punct '^' 94
+bind_punct '(' 40
+bind_punct ')' 41
+bind_punct '_' 95
+bind_punct '\' 92
+bind_punct '[' 91
+bind_punct ']' 93
+bind_punct '\;' 59
+bind_punct ':' 58
+bind_punct '"' 34
+bind_punct ',' 44
+bind_punct '<' 60
+bind_punct '.' 46
+bind_punct '>' 62
+bind_punct '?' 63

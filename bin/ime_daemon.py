@@ -8,7 +8,9 @@ per key press.
 """
 import argparse
 import fcntl
+import json
 import os
+import signal
 import select
 import socket
 import subprocess
@@ -30,10 +32,33 @@ KEY_BACKSPACE = 0xFF08
 KEY_SPACE = 0x20
 KEY_ESCAPE = 0xFF1B
 
+# Chinese-mode fullwidth punctuation.  '-'/'=' stay paging keys and '~ @ # % & *
+# + { } | /' remain ASCII passthrough; quotes alternate in quote_pairs.
+PUNCT_MAP = {
+    "!": "！",
+    "$": "￥",
+    "^": "……",
+    "(": "（",
+    ")": "）",
+    "_": "——",
+    "\\": "、",
+    "[": "【",
+    "]": "】",
+    ";": "；",
+    ":": "：",
+    ",": "，",
+    "<": "《",
+    ".": "。",
+    ">": "》",
+    "?": "？",
+}
+QUOTE_PAIRS = {'"': ("“", "”"), "'": ("‘", "’")}
+
 
 class Daemon:
     def __init__(self, socket_path, tmux_socket, rime_shared, rime_user, log_path):
         self.socket_path = socket_path
+        self.root_bindings_path = socket_path + ".rootbindings"
         self.tmux_socket = tmux_socket
         self.rime_shared = rime_shared
         self.rime_user = rime_user
@@ -45,8 +70,11 @@ class Daemon:
         self.raw = ""
         self.display = ""
         self.candidates = []
+        self.cand_comments = []
         self.hl = 0
         self.page = 0
+        self.caret = 0
+        self.quote_open = {ch: True for ch in QUOTE_PAIRS}
         self.width = 80
         self.rime = None
         self.sock = None
@@ -128,6 +156,11 @@ class Daemon:
 
     def cleanup(self):
         try:
+            if os.path.exists(self.root_bindings_path):
+                self.restore_keys()
+        except Exception:
+            pass
+        try:
             if self.rime:
                 self.rime.close()
         except Exception:
@@ -143,9 +176,120 @@ class Daemon:
             except OSError:
                 pass
 
+    # ---------- root key-table capture ----------
+    def _binding_lines(self, table):
+        out = self.tmux("list-keys", "-T", table)
+        return [ln for ln in out.splitlines() if ln.startswith("bind-key ")]
+
+    @staticmethod
+    def _binding_keys(lines):
+        keys = []
+        for ln in lines:
+            parts = ln.split(None, 4)
+            if len(parts) >= 4 and parts[0] == "bind-key":
+                keys.append(parts[3])
+        return keys
+
+    @staticmethod
+    def _binding_key(line):
+        parts = line.split(None, 4)
+        return parts[3] if len(parts) >= 4 and parts[0] == "bind-key" else None
+
+    def _source_lines(self, lines):
+        if not lines:
+            return
+        tmp = self.socket_path + ".src"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+            self.tmux("source-file", tmp)
+        except OSError as e:
+            self.log("cannot write %s: %r" % (tmp, e))
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    def activate_keys(self):
+        """Temporarily bind the ime key list in the root table.
+
+        The ime table is the single interception list; root keeps all mouse
+        and custom bindings untouched except the overlapping keys, which are
+        saved so restore_keys() can put them back.
+        """
+        if os.path.exists(self.root_bindings_path):
+            self.restore_keys()
+        ime_lines = self._binding_lines("ime")
+        if not ime_lines:
+            self.log("activate_keys: no ime-table bindings found")
+            return False
+        keys = self._binding_keys(ime_lines)
+        root_lines = self._binding_lines("root")
+        root_by_key = {}
+        for ln in root_lines:
+            key = self._binding_key(ln)
+            if key:
+                root_by_key.setdefault(key, []).append(ln)
+        saved = []
+        for key in keys:
+            saved.extend(root_by_key.get(key, []))
+        try:
+            with open(self.root_bindings_path, "w", encoding="utf-8") as f:
+                json.dump({"keys": keys, "saved": saved}, f)
+        except OSError as e:
+            self.log("activate_keys: cannot write %s: %r" %
+                     (self.root_bindings_path, e))
+            return False
+        overrides = [ln.replace(" -T ime ", " -T root ", 1) for ln in ime_lines]
+        self._source_lines(overrides)
+        self.tmux("set-option", "key-table", "root")
+        return True
+
+    def restore_keys(self):
+        """Undo activate_keys(): unbind our keys and restore saved root ones."""
+        try:
+            with open(self.root_bindings_path, encoding="utf-8") as f:
+                state = json.load(f)
+        except FileNotFoundError:
+            return False
+        except Exception as e:
+            self.log("restore_keys: cannot read %s: %r" %
+                     (self.root_bindings_path, e))
+            return False
+        keys = state.get("keys", [])
+        saved = state.get("saved", [])
+        lines = ["unbind-key -T root %s" % key for key in keys]
+        lines.extend(saved)
+        self._source_lines(lines)
+        try:
+            os.unlink(self.root_bindings_path)
+        except OSError:
+            pass
+        self.tmux("set-option", "key-table", "root")
+        return True
+
     # ---------- Rime state ----------
     def _has_ascii(self, s):
         return any(c.isascii() and (c.isalpha() or c == "'") for c in s)
+
+    def _raw_offset(self):
+        """Length of the already-selected prefix inside Rime's raw input."""
+        if not self.rime:
+            return 0
+        return max(0, len(self.rime.input()) - len(self.raw))
+
+    def _sync_caret_from_rime(self):
+        if not self.rime:
+            self.caret = 0
+            return
+        pos = self.rime.get_caret_pos()
+        if pos < 0:
+            return
+        self.caret = max(0, min(len(self.raw), pos - self._raw_offset()))
+
+    def reset_quotes(self):
+        self.quote_open = {ch: True for ch in QUOTE_PAIRS}
 
     def refresh_from_rime(self):
         preedit, _preview, _clen, _cpos = self.rime.context_info()
@@ -157,12 +301,16 @@ class Daemon:
         self.display = clean
         self.raw = clean[idx:]
         if clean:
-            self.candidates = [(w, 0, False) for w in self.rime.candidates(MAX_POOL)]
+            details = self.rime.candidates_detailed(MAX_POOL)
+            self.candidates = [(w, 0, False) for w, _c in details]
+            self.cand_comments = [c for _w, c in details]
         else:
             self.candidates = []
+            self.cand_comments = []
         if not self.candidates:
             self.hl = 0
             self.page = 0
+        self._sync_caret_from_rime()
 
     def clear_composition(self):
         if self.rime:
@@ -170,8 +318,10 @@ class Daemon:
         self.raw = ""
         self.display = ""
         self.candidates = []
+        self.cand_comments = []
         self.hl = 0
         self.page = 0
+        self.caret = 0
 
     def sync_focus(self, *args):
         """Retarget to the focused pane passed by the key binding (a %N arg).
@@ -191,6 +341,7 @@ class Daemon:
         if self.active:
             self.clear_composition()
         self.pane = cand
+        self.reset_quotes()
         return True, had_comp
 
     def pane_gone(self):
@@ -251,7 +402,14 @@ class Daemon:
 
     # ---------- rendering ----------
     def render(self):
-        preedit = ime_ui.render_preedit(self.active, self.display, "", self.width)
+        comment = ""
+        if (self.active and self.display and self.cand_comments and
+                0 <= self.hl < len(self.cand_comments)):
+            comment = self.cand_comments[self.hl]
+        shown = ime_ui.segment_pinyin(self.raw, comment) if self.active else ""
+        hl_pos = ime_ui.cursor_highlight_pos(self.raw, shown, self.caret) \
+            if self.active and shown else -1
+        preedit = ime_ui.render_preedit(self.active, shown, hl_pos, self.width)
         cands, self.page = ime_ui.render_candidates(
             self.active, self.display, self.candidates, self.hl, self.page, self.width)
         self.tmux_batch([
@@ -259,6 +417,7 @@ class Daemon:
             ("@ime_pinyin", self.raw),
             ("@ime_hl", str(self.hl)),
             ("@ime_page", str(self.page)),
+            ("@ime_caret", str(self.caret)),
             ("@ime_pane", self.pane),
             ("status-format[0]", preedit),
             ("status-format[1]", cands),
@@ -266,8 +425,12 @@ class Daemon:
 
     # ---------- commands ----------
     def cmd_init(self):
+        if os.path.exists(self.root_bindings_path):
+            self.restore_keys()
+        self.tmux("set-option", "key-table", "root")
         self.active = False
         self.pane = ""
+        self.reset_quotes()
         self.clear_composition()
         self.tmux_batch([
             ("status", "3"),
@@ -279,15 +442,21 @@ class Daemon:
 
     def cmd_toggle(self, args):
         if self.active:
+            self.restore_keys()
             self.tmux("set-option", "key-table", "root")
             self.active = False
+            self.reset_quotes()
             self.clear_composition()
             self.render()
         else:
             self.pane = (args[0] if args else "") or self.pane or os.environ.get("TMUX_PANE", "")
             self.active = True
+            self.reset_quotes()
             self.clear_composition()
-            self.tmux("set-option", "key-table", "ime")
+            if not self.activate_keys():
+                self.active = False
+                self.render()
+                return
             self.width = self.query_width()
             self.render()
 
@@ -323,12 +492,81 @@ class Daemon:
             return
         self.sync_focus(*args)
         if self.display or self.rime.input():
-            if len(self.raw) < MAX_RAW and not self.raw.endswith("'"):
+            prev_sep = (self.caret > 0 and self.caret <= len(self.raw) and
+                        self.raw[self.caret - 1] == "'")
+            if len(self.raw) < MAX_RAW and not prev_sep:
                 self.rime.process_key(ord("'"), 0)
                 self.after_key()
                 self.render()
         else:
-            self.passthrough("'", literal=True)
+            self.punct_output("'")
+
+    def cmd_punct(self, args):
+        if not self.active or not args:
+            return
+        self.sync_focus(*args[1:])
+        try:
+            ch = chr(int(args[0]))
+        except (ValueError, OverflowError):
+            return
+        if ch not in PUNCT_MAP and ch not in QUOTE_PAIRS:
+            return
+        was_composing = bool(self.display or self.rime.input() or self.candidates)
+        if was_composing:
+            self.commit_for_punct()
+        self.punct_output(ch)
+        if was_composing:
+            self.render()
+
+    def punct_output(self, ch):
+        """Send the fullwidth punctuation for ch to the focused pane."""
+        if ch in QUOTE_PAIRS:
+            pair = QUOTE_PAIRS[ch]
+            opening = self.quote_open.get(ch, True)
+            self.quote_open[ch] = not opening
+            out = pair[0] if opening else pair[1]
+        else:
+            out = PUNCT_MAP.get(ch, ch)
+        self.send_word(out)
+
+    def commit_for_punct(self):
+        """Commit the highlighted candidate (and any remaining composition)."""
+        if self.candidates:
+            idx = max(0, min(len(self.candidates) - 1, self.hl))
+            ok, _ = self.rime.select(idx)
+            if ok and self.maybe_commit():
+                return
+        if self.display or self.rime.input():
+            self.rime.commit_composition()
+            if self.maybe_commit():
+                return
+            raw = self.raw
+            self.clear_composition()
+            if raw:
+                self.send_word(raw.replace("'", ""))
+        else:
+            self.clear_composition()
+
+    def cmd_caret(self, args):
+        if not self.active:
+            return
+        self.sync_focus(*args)
+        if self.display or self.rime.input():
+            try:
+                delta = int(args[0])
+            except (ValueError, IndexError):
+                return
+            new_pos = max(0, min(len(self.raw), self.caret + delta))
+            if new_pos != self.caret:
+                self.rime.set_caret_pos(self._raw_offset() + new_pos)
+                self.caret = new_pos
+            self.refresh_from_rime()
+            self.caret = max(0, min(len(self.raw), new_pos))
+            self.hl = 0
+            self.page = 0
+            self.render()
+        elif len(args) > 1:
+            self.passthrough(args[1])
 
     def cmd_backspace(self, args):
         if not self.active:
@@ -423,8 +661,11 @@ class Daemon:
         if not self.active:
             return
         self.sync_focus(*(args or []))
-        self.clear_composition()
-        self.render()
+        if self.display or self.rime.input() or self.candidates:
+            self.clear_composition()
+            self.render()
+        else:
+            self.passthrough("Escape")
 
     def handle(self, line):
         parts = line.strip().split()
@@ -443,6 +684,10 @@ class Daemon:
             self.cmd_key(args)
         elif cmd == "sep":
             self.cmd_sep(args)
+        elif cmd == "punct":
+            self.cmd_punct(args)
+        elif cmd == "caret":
+            self.cmd_caret(args)
         elif cmd == "backspace":
             self.cmd_backspace(args)
         elif cmd == "select":
@@ -491,9 +736,23 @@ class Daemon:
             except OSError:
                 self.tmux_sock_id = None
         self.last_rc = 0
+        if os.path.exists(self.root_bindings_path):
+            self.log("stale root key overrides found; restoring")
+            self.restore_keys()
+        self.tmux("set-option", "key-table", "root")
         self.init_rime()
         self.width = self.query_width()
         self.render()
+
+        def _on_signal(signum, frame):
+            self.cleanup()
+            os._exit(0)
+
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                signal.signal(sig, _on_signal)
+            except Exception:
+                pass
         while True:
             try:
                 r, _, _ = select.select([self.sock], [], [], 1.0)

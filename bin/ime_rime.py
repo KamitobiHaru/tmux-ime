@@ -56,7 +56,12 @@ class RimeEngine:
         lib.shim_get_input.restype = ctypes.c_char_p
         lib.shim_get_candidates.argtypes = [ctypes.POINTER(ctypes.c_char_p), ctypes.c_int]
         lib.shim_get_candidates.restype = ctypes.c_int
+        lib.shim_get_candidates_ex.argtypes = [ctypes.POINTER(ctypes.c_char_p), ctypes.c_int]
+        lib.shim_get_candidates_ex.restype = ctypes.c_int
         lib.shim_free_strings.argtypes = [ctypes.POINTER(ctypes.c_char_p), ctypes.c_int]
+        lib.shim_get_caret_pos.restype = ctypes.c_int
+        lib.shim_set_caret_pos.argtypes = [ctypes.c_int]
+        lib.shim_set_caret_pos.restype = None
         lib.shim_select.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
         lib.shim_select.restype = ctypes.c_int
         lib.shim_get_commit.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
@@ -104,6 +109,24 @@ class RimeEngine:
         out = [arr[i].decode("utf-8", "replace") for i in range(n)]
         self.lib.shim_free_strings(arr, n)
         return out
+
+    def candidates_detailed(self, limit=100):
+        """Return [(text, comment), ...] for the current candidate list."""
+        arr = (ctypes.c_char_p * limit)()
+        n = self.lib.shim_get_candidates_ex(arr, limit)
+        out = []
+        for i in range(n):
+            raw = arr[i].decode("utf-8", "replace")
+            text, _, comment = raw.partition("\t")
+            out.append((text, comment))
+        self.lib.shim_free_strings(arr, n)
+        return out
+
+    def get_caret_pos(self):
+        return self.lib.shim_get_caret_pos()
+
+    def set_caret_pos(self, pos):
+        self.lib.shim_set_caret_pos(int(pos))
 
     def select(self, index):
         buf = ctypes.create_string_buffer(512)
